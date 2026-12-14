@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vibration order analyzer</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Vibration">
+<meta name="theme-color" content="#fbfbf2">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="claude:search" content="A car vibration analyzer that turns a phone accelerometer and GPS recording into an order map, like a dealer's electronic vibration analyzer or NVH order tracker. You load a Sensor Logger export (or record live when self-hosted) and it draws a speed-versus-frequency waterfall with wheel-order lines, an order spectrum, vibration by speed, a time trace for beats and a comparison of phone placements. It looks like a survey map: pale land, sea-blue panels, brown contours and magenta order lines.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#13242e,#e6eee8);--sea:light-dark(#bfe3ee,#16323e);--brn:light-dark(#a8551b,#e39a5e);--mag:light-dark(#d6127e,#ff62b3);--mute:light-dark(#4b5d66,#a2b4ba);--line:light-dark(#13242e22,#e6eee822);--card:light-dark(#ffffff,#10262f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Overpass,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-weight:800;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,5.4vw,50px)}h2{font-size:clamp(22px,3vw,30px)}h3{font-size:19px}
+p{margin:.5em 0;max-width:68ch}
+.band{padding-block:clamp(24px,4vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+button,select,input{font:inherit;font-size:16px;color:inherit}
+button,.btn{display:inline-flex;align-items:center;min-height:44px;padding:6px 16px;border-radius:8px;border:2px solid var(--ink);background:transparent;cursor:pointer;font-weight:600}
+.pri{background:var(--ink);color:var(--bg)}
+select,input{min-height:44px;border:2px solid var(--line);border-radius:8px;background:var(--card);padding:4px 8px}
+input[type=number]{width:5.2em}
+:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+.mute{color:var(--mute)}.small{font-size:14px}
+.scroll{overflow-x:auto}
+canvas{display:block;width:100%}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<i id="probe" hidden></i>
+
+<style>
+.hd .ctl{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:end;margin-top:18px}
+.hd label.f{display:flex;flex-direction:column;font-size:14px;color:var(--mute);gap:2px}
+.hd .pair{display:flex;align-items:center;gap:6px;color:var(--ink);font-size:16px}
+#msg{min-height:1.4em}
+</style>
+<header class="band hd" id="hdr">
+<div class="wrap">
+<h1>Vibration order analyzer</h1>
+<p>Which turning part is shaking the car? Every rotating part repeats at a fixed multiple of wheel speed. Load a phone recording of the drive and the streaks below show which multiple carries the shake.</p>
+<div class="ctl">
+<label class="btn pri" for="file">Load recording</label>
+<input id="file" type="file" multiple accept=".zip,.csv,text/csv,application/zip" hidden>
+<button id="demo" type="button">Sample drive</button>
+<label class="f">Tire size<select id="tire"><option>235/55R19</option><option>255/45R20</option><option>235/60R18</option></select></label>
+<label class="f">Low band, GPS km/h<span class="pair"><input id="a1" type="number" inputmode="decimal"> to <input id="a2" type="number" inputmode="decimal"></span></label>
+<label class="f">High band, GPS km/h<span class="pair"><input id="b1" type="number" inputmode="decimal"> to <input id="b2" type="number" inputmode="decimal"></span></label>
+<label class="f">Accel units<select id="units"><option value="auto">Auto</option><option value="ms2">m/s²</option><option value="g">g</option></select></label>
+<label class="f">Speed if no GPS<span class="pair"><input id="vman" type="number" inputmode="decimal" placeholder="km/h"></span></label>
+<label class="chk" style="color:var(--ink)"><input id="rough" type="checkbox"> Ignore rough road and potholes</label>
+</div>
+<p id="msg" class="small mute" role="status"></p>
+</div>
+</header>
+
+<style>
+.map{background:var(--sea)}
+.mapgrid{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:20px;align-items:start}
+.wf{margin:0;background:var(--bg);border-radius:10px;padding:10px 10px 6px;box-shadow:0 1px 0 var(--line)}
+.wf figcaption{font-size:14px;color:var(--mute);padding:4px 4px 0}
+.legend{background:var(--bg);border-radius:10px;padding:18px}
+.legend h2{margin:4px 0 8px}
+.key{list-style:none;padding:0;margin:14px 0 0;font-size:14px;display:grid;gap:8px}
+.key li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:8px;align-items:center}
+.key i{display:block;height:16px;border-radius:3px}
+.k1{background:linear-gradient(160deg,transparent 42%,var(--mag) 44% 56%,transparent 58%)}
+.k2{background:linear-gradient(transparent 38%,var(--brn) 40% 60%,transparent 62%)}
+.k3{background:linear-gradient(20deg,transparent 42%,var(--mute) 44% 56%,transparent 58%)}
+#lgConf b{color:var(--mag)}
+@media(max-width:900px){.mapgrid{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band map" aria-label="Waterfall map">
+<div class="wrap mapgrid">
+<figure class="wf">
+<canvas id="wf" aria-label="Waterfall of vibration: speed across, frequency up, colour is strength"></canvas>
+<figcaption id="wfcap">Speed across, frequency up, darker means stronger. Magenta lines are 1×, 2× and 3× wheel speed; the dashed boxes are your two complaint bands.</figcaption>
+</figure>
+<aside class="legend" id="legend">
+<p class="small mute" id="lgName"></p>
+<h2 id="lgTitle">Load a recording</h2>
+<p id="lgBody"></p>
+<p class="small" id="lgConf"></p>
+<ul class="key">
+<li><i class="k1"></i><span>Streak along a magenta line: a part turning at that multiple of wheel speed</span></li>
+<li><i class="k2"></i><span>Flat horizontal glow: something resonating (seat, body, suspension) that the source excites</span></li>
+<li><i class="k3"></i><span>Streak that drops as speed rises: a faster part (propshaft, engine) folded back by the sample rate</span></li>
+</ul>
+<p class="small mute" id="lgRate"></p>
+</aside>
+</div>
+</section>
+
+<style>
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:2px solid var(--ink)}
+.figs div{padding:14px 14px 4px 0;border-right:1px solid var(--line);margin-right:14px}
+.figs div:last-child{border-right:0;margin-right:0}
+.figs b{display:block;font-size:clamp(26px,3.6vw,40px);font-weight:800;line-height:1.05}
+.figs span{font-size:14px;color:var(--mute)}
+.figs .hot b{color:var(--mag)}
+@media(max-width:760px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}.figs div:nth-child(2){border-right:0;margin-right:0}}
+</style>
+<section class="band" aria-label="Key figures" style="padding-bottom:8px">
+<div class="wrap figs" id="figs">
+<div class="hot"><b id="fO">–</b><span id="fOs">Dominant order</span></div>
+<div><b id="fA">–</b><span id="fAs">Low band</span></div>
+<div><b id="fB">–</b><span id="fBs">High band</span></div>
+<div><b id="fR">–</b><span id="fRs">Sampling</span></div>
+</div>
+</section>
+
+<style>
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+.two figure,.one figure{margin:0}
+.two p,.one p{font-size:15px;color:var(--mute);margin:.3em 0 .6em}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band" aria-label="Charts" style="padding-top:20px">
+<div class="wrap two">
+<figure><h2>Which multiple of wheel speed</h2><p>Average vibration at each order across the drive. A sharp spike is a part locked to the wheels; its position names the part.</p><canvas id="oc"></canvas></figure>
+<figure><h2>Where it peaks by speed</h2><p>The tracked order (magenta) and total vibration (ink). Blue strips are your two complaint bands.</p><canvas id="sc"></canvas></figure>
+</div>
+<div class="wrap one" style="margin-top:28px">
+<figure><h2>Strength over time</h2><p>Swelling and fading at a steady speed is a beat: two wheel-end parts at almost the same frequency drifting in and out of step. Dashed line is speed; grey stretches are rough road or potholes, left out of every result.</p><canvas id="tc"></canvas></figure>
+</div>
+</section>
+
+<style>
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:14px;color:var(--mute);font-weight:600}
+td.n{font-variant-numeric:tabular-nums}
+tr.on td{background:var(--sea)}
+td .lk{border:0;padding:4px 0;min-height:44px;text-align:left;text-decoration:underline;font-weight:600}
+td .top{color:var(--mag);font-weight:800}
+</style>
+<section class="band" aria-label="Recordings">
+<div class="wrap">
+<h2>Find the corner: compare phone placements</h2>
+<p class="mute">Record the same route with the phone at different spots and set each one's placement. At the tracked order, the biggest number sits nearest the source. Tap a name to view it.</p>
+<div id="recs"></div>
+</div>
+</section>
+
+<style>
+.proto{background:var(--sea)}
+.pgrid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px}
+.proto ol{padding-left:1.3em;margin:12px 0 0}
+.proto li{margin:0 0 10px}
+.recband{background:var(--sea)}
+.recband .live{max-width:1240px;margin:0 auto}
+@media(max-width:860px){.pgrid{grid-template-columns:minmax(0,1fr)}}
+</style>
+<style>
+.live{background:var(--bg);border-radius:10px;padding:18px}
+.live .row{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0;align-items:end}
+.live .go{min-height:64px;font-size:20px;padding:10px 24px;flex:1 1 200px;justify-content:center}
+.live .go.stop{background:var(--mag);border-color:var(--mag);color:#fff}
+label.f{display:flex;flex-direction:column;font-size:14px;color:var(--mute);gap:2px}
+.gauge{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:8px 0;font-variant-numeric:tabular-nums}
+.gauge div{border-top:2px solid var(--ink);padding-top:6px}
+.gauge b{display:block;font-size:clamp(24px,6vw,34px);font-weight:800;line-height:1.1}
+.gauge span{font-size:13px;color:var(--mute)}
+.live.on .gauge div{border-color:var(--mag)}
+#lvStat{font-variant-numeric:tabular-nums;min-height:1.4em}
+.drv{border-top:1px solid var(--line);padding:10px 0}
+.drv p{margin:0 0 6px}
+.drv .row{margin:6px 0}
+.drv button{min-height:44px}
+.warn{color:var(--brn);font-weight:600}
+.chk{display:flex;gap:8px;align-items:center;font-size:14px;min-height:44px}
+.chk input{width:22px;height:22px;min-height:0}
+@media(max-width:520px){.gauge{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<section class="band proto" aria-label="How to record">
+<div class="wrap pgrid">
+<div>
+<h2>Record a drive</h2>
+<ol>
+<li>Open the recorder in Safari from its own web address. Inside the Claude app the viewer blocks motion sensors and GPS; there, use Sensor Logger (Accelerometer, Gyroscope, Gravity and Location at 100 Hz) instead.</li>
+<li>Pick the placement, tap Start recording and allow Motion and Location. Lay the phone flat on the passenger seat, screen up, on a folded cloth, and plug in a charger. Leave Safari open with the screen on.</li>
+<li>Drive normally. Steady stretches in both bands and a coast-down, where safe, make the analysis sharper. A passenger can tap markers; the driver never touches the phone.</li>
+<li>At home tap Stop and save. Every drive stays saved on the phone until you delete it.</li>
+<li>Tap Prepare file, then Share file, and send the zip to Claude. Analyze shows it here at once.</li>
+</ol>
+<p class="small mute">Speeds here are GPS speeds; the speedometer usually reads a few km/h high. Nothing is uploaded: data stays on the phone until you share it.</p>
+</div>
+<div class="live" id="live">
+<h2>Drive recorder</h2>
+<p class="small" id="lvNote"></p>
+<div class="row">
+<label class="f">Phone placement<select id="lvPlace"></select></label>
+</div>
+<div class="row">
+<button id="lvGo" type="button" class="go pri">Start recording</button>
+<button id="lvStop" type="button" class="go" disabled>Stop and save</button>
+</div>
+<div class="gauge" aria-live="off">
+<div><b id="gT">0:00</b><span>Recording time</span></div>
+<div><b id="gV">–</b><span>Speed, km/h</span></div>
+<div><b id="gS">–</b><span>Shake now, mg</span></div>
+<div><b id="gR">–</b><span>Sensor rate, Hz</span></div>
+</div>
+<p class="small" id="lvStat" role="status">Not recording.</p>
+<div class="row" id="marks">
+<button type="button" data-m="Vibration felt now" disabled>Vibration felt now</button>
+<button type="button" data-m="Vibration gone" disabled>Vibration gone</button>
+<button type="button" data-m="Rough road" disabled>Rough road</button>
+<button type="button" data-m="Smooth road again" disabled>Smooth road again</button>
+<button type="button" data-m="Coasting" disabled>Coasting</button>
+</div>
+<h3 style="margin-top:18px">Saved drives</h3>
+<label class="chk"><input id="lvPos" type="checkbox"> Include map position in shared files</label>
+<div id="drives"><p class="small mute">None yet.</p></div>
+</div>
+</div>
+</section>
+
+<footer class="band small mute" style="padding-block:18px">
+<div class="wrap">Order lines use the tire's rolling circumference (97% of its unloaded circumference). Wheel-locked parts (tire, rim, hub, brake rotor, drive axle) all turn at exactly 1×, so the order names the family; placement and swap tests name the corner.</div>
+</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+{
+const G=9.80665;
+const $=id=>document.getElementById(id);
+const TIRES={'235/55R19':[235,55,19],'255/45R20':[255,45,20],'235/60R18':[235,60,18]};
+const PLACES=['Not set','Front passenger seat','Rear seat cushion','Rear floor, left','Rear floor, right','Front passenger seat rail','Front floor, left','Front floor, right','Cargo floor','Steering column','Other'];
+const set={tire:'235/55R19',a1:63,a2:71,b1:105,b2:137,units:'auto',vman:'',rough:true};
+try{Object.assign(set,JSON.parse(localStorage.getItem('nvh-set')||'{}'))}catch(e){}
+const recs=[];let sel=-1;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const msg=s=>{$('msg').textContent=s};
+function circ(){const [w,a,r]=TIRES[set.tire]||TIRES['235/55R19'];return Math.PI*(r*25.4+2*w*a/100)/1000*0.97}
+
+/* ---------- maths ---------- */
+function fft(re,im){const n=re.length;
+for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+for(let len=2;len<=n;len<<=1){const a=-2*Math.PI/len,wr=Math.cos(a),wi=Math.sin(a),h=len>>1;
+for(let i=0;i<n;i+=len){let cr=1,ci=0;for(let j=0;j<h;j++){const k=i+j,l=k+h,tr=re[l]*cr-im[l]*ci,ti=re[l]*ci+im[l]*cr;re[l]=re[k]-tr;im[l]=im[k]-ti;re[k]+=tr;im[k]+=ti;const nr=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=nr}}}}
+function resample(t,a,fs,t0,n){const o=new Float64Array(n);let j=0;
+for(let i=0;i<n;i++){const tt=t0+i/fs;while(j<t.length-2&&t[j+1]<tt)j++;const d=t[j+1]-t[j];o[i]=d>0?a[j]+(a[j+1]-a[j])*Math.min(1,Math.max(0,(tt-t[j])/d)):a[j]}return o}
+function median(arr){const s=arr.filter(Number.isFinite).sort((a,b)=>a-b);return s.length?s[s.length>>1]:NaN}
+function pct(arr,p){const s=arr.filter(Number.isFinite).sort((a,b)=>a-b);return s.length?s[Math.min(s.length-1,Math.floor(p*s.length))]:NaN}
+
+function speedAt(rec,tc){
+if(rec.spd&&rec.spd.t.length){const t=rec.spd.t,v=rec.spd.v;if(tc<t[0]-2||tc>t[t.length-1]+2)return null;
+let lo=0,hi=t.length-1;while(hi-lo>1){const m=(lo+hi)>>1;if(t[m]<=tc)lo=m;else hi=m}
+if(tc<=t[0])return v[0];if(tc>=t[hi])return v[hi];const u=(tc-t[lo])/((t[hi]-t[lo])||1);return v[lo]+(v[hi]-v[lo])*u}
+const m=parseFloat(set.vman);return m>0?m:null}
+
+function detectUnits(rec){
+if(set.units!=='auto')return set.units;if(rec.units)return rec.units;
+const {x,y,z}=rec.acc;let s=0,c=0;for(let i=0;i<x.length;i+=7){s+=Math.hypot(x[i],y[i],z[i]);c++}const m=s/c;
+if(m>0.8&&m<1.25)return'g';return'ms2'}
+
+function frames(rec){
+const {t,x,y,z}=rec.acc;const dts=[];for(let i=1;i<Math.min(t.length,20000);i++){const d=t[i]-t[i-1];if(d>0)dts.push(d)}
+const fs=Math.round(10/median(dts))/10;const T0=t[0],n=Math.floor((t[t.length-1]-T0)*fs);
+const N=Math.min(2048,Math.max(64,2**Math.round(Math.log2(4.5*fs))));
+if(!(fs>5)||n<N+fs*2)throw new Error('This recording is too short or has no usable accelerometer timing.');
+const ax=[x,y,z].map(a=>resample(t,a,fs,T0,n));
+const w=new Float64Array(N);let ws=0;for(let i=0;i<N;i++){w[i]=0.5-0.5*Math.cos(2*Math.PI*i/(N-1));ws+=w[i]}
+const units=detectUnits(rec),unit=units==='g'?1000:1000/G,scale=2/ws*unit,nb=N/2;
+const re=new Float64Array(N),im=new Float64Array(N),out=[],hop=Math.max(1,Math.round(fs/2));
+const gaps=[];for(let i=1;i<t.length;i++)if(t[i]-t[i-1]>Math.max(0.5,10/fs))gaps.push([t[i-1]-T0,t[i]-T0]);
+const df=fs/N,kmin=Math.ceil(3/df),kmax=Math.min(nb-2,Math.floor(Math.min(fs/2*0.95,60)/df)),mag=new Float64Array(N),au=unit/1;
+for(let s=0;s+N<=n;s+=hop){const a0=s/fs,a1=(s+N)/fs;if(gaps.some(([g0,g1])=>g1>a0&&g0<a1))continue;
+const P=new Float64Array(nb);mag.fill(0);
+for(const a of ax){let m=0;for(let i=0;i<N;i++)m+=a[s+i];m/=N;for(let i=0;i<N;i++){const d=a[s+i]-m;mag[i]+=d*d;re[i]=d*w[i];im[i]=0}fft(re,im);for(let k=0;k<nb;k++)P[k]+=re[k]*re[k]+im[k]*im[k]}
+const sp=new Float32Array(nb);for(let k=0;k<nb;k++)sp[k]=Math.sqrt(P[k])*scale;
+let pk=0,ms=0;for(let i=0;i<N;i++){if(mag[i]>pk)pk=mag[i];ms+=mag[i]}pk=Math.sqrt(pk)*au;const rms=Math.sqrt(ms/N)*au;
+const fl=median(Array.from(sp.subarray(kmin,kmax+1)));
+out.push({t:(s+N/2)/fs,tc:T0+(s+N/2)/fs,sp,pk,crest:rms>0?pk/rms:0,fl})}
+return {fs,N,df,nb,units,list:out,T0,kmin,kmax,gaps:gaps.length}}
+
+function track(fr,o,fw,df,kmax){const f=o*fw,half=Math.max(df*1.01,f*0.03);let k0=Math.max(1,Math.floor((f-half)/df)),k1=Math.min(kmax,Math.ceil((f+half)/df)),m=0;for(let k=k0;k<=k1;k++)if(fr.sp[k]>m)m=fr.sp[k];return m}
+
+function classify(o){const d=c=>Math.abs(o-c);
+if(d(1)<=0.06)return'w1';if(d(2)<=0.09)return'w2';if(d(3)<=0.06)return'w3';if(o>2.15&&o<5.2)return'prop';if(o<0.94)return'sub';return'other'}
+
+function summarize(rec){
+const F=rec.F,C=circ(),fmax=Math.min(F.fs/2*0.95,60),kmin=Math.ceil(3/F.df),kmax=Math.min(F.nb-2,Math.floor(fmax/F.df));
+for(const f of F.list){f.v=speedAt(rec,f.tc);f.fw=f.v!=null?f.v/3.6/C:null}
+// rough road: whole spectrum floor lifts (gravel, broken surface) or a sharp spike (pothole, speed bump); a tire or hub fault lifts one narrow line only
+const moving=F.list.filter(f=>f.v!=null&&f.v>=15),flMed=median(moving.map(f=>f.fl)),pkMed=median(moving.map(f=>f.pk));
+const spans=[];let open=null;for(const a of [...(rec.ann||[])].sort((p,q)=>p.t-q.t)){if(/rough/i.test(a.text)){if(open==null)open=a.t}else if(/smooth/i.test(a.text)&&open!=null){spans.push([open,a.t]);open=null}}if(open!=null)spans.push([open,1e12]);
+for(const f of F.list){const tt=f.tc-(rec.annT0||0);f.rough=!!set.rough&&(f.fl>2.2*flMed||(f.crest>5.5&&f.pk>2.5*pkMed)||(f.v!=null&&f.v<15&&f.pk>4*pkMed)||spans.some(([a,b])=>tt>=a-2&&tt<=b+2))}
+const mv=F.list.filter(f=>f.v!=null&&f.v>=30&&!f.rough);
+const R={fs:F.fs,N:F.N,df:F.df,fmax,kmin,kmax,dur:F.list.length?F.list[F.list.length-1].t:0,C,nv:mv.length,hop:F.list.length>1?F.list[1].t-F.list[0].t:0.5,gaps:F.gaps};
+R.roughS=F.list.filter(f=>f.rough&&f.v!=null&&f.v>=30).length*R.hop;R.cleanS=mv.length*R.hop;
+const vs=F.list.map(f=>f.v).filter(v=>v!=null);R.vmin=vs.length?Math.max(0,Math.floor(Math.min(...vs)/5)*5):0;R.vmax=vs.length?Math.ceil(Math.max(...vs)/5)*5:0;
+// order spectrum
+const O0=0.5,dO=0.01,no=551,os=new Float64Array(no),oc=new Uint32Array(no);
+for(const f of mv)for(let j=0;j<no;j++){const fr=(O0+j*dO)*f.fw;if(fr<3||fr>fmax)continue;const kk=fr/F.df,k0=Math.floor(kk),u=kk-k0;os[j]+=f.sp[k0]*(1-u)+f.sp[k0+1]*u;oc[j]++}
+const need=Math.max(3,mv.length*0.15);
+const oa=Array.from(os,(s,j)=>oc[j]>=need?s/oc[j]:NaN),ob=oa.map((_,j)=>median(oa.slice(Math.max(0,j-40),j+41)));
+const ox=Array.from(oa,(_,j)=>+(O0+j*dO).toFixed(2));
+const peaks=[];for(let j=3;j<no-3;j++){const a=oa[j];if(!Number.isFinite(a)||!Number.isFinite(ob[j]))continue;let ok=true;for(let q=j-6;q<=j+6;q++)if(q!==j&&oa[q]>a){ok=false;break}
+if(ok&&a>ob[j])peaks.push({o:ox[j],a,ex:a-ob[j],ratio:a/ob[j]})}
+peaks.sort((p,q)=>q.ex-p.ex);
+R.ord={x:ox,a:oa,b:ob};R.peaks=peaks.slice(0,4);R.top=peaks[0]||null;
+R.trackO=R.top&&R.top.ratio>=1.15?R.top.o:1;R.cls=R.top?classify(R.top.o):null;
+R.conf=!R.top?'none':R.top.ratio>=1.6?'clear':R.top.ratio>=1.25?'moderate':'weak';
+// fixed-frequency hump
+const hz=new Float64Array(F.nb);for(const f of mv)for(let k=0;k<F.nb;k++)hz[k]+=f.sp[k]/mv.length;
+let hk=-1,hr=0;for(let k=kmin;k<=kmax;k++){const b=median(Array.from(hz.slice(Math.max(kmin,k-Math.round(1.5/F.df)),k+Math.round(1.5/F.df)+1)));if(b>0&&hz[k]/b>hr&&hz[k]>=hz[k-1]&&hz[k]>=hz[k+1]){hr=hz[k]/b;hk=k}}
+R.hump=hk>0?{f:hk*F.df,ratio:hr}:null;
+// tracked amplitude over time
+R.trk=F.list.map(f=>f.fw!=null&&f.v>=20?track(f,R.trackO,f.fw,F.df,kmax):NaN);
+R.tot=F.list.map(f=>{let s=0;for(let k=kmin;k<=kmax;k++)s+=f.sp[k]*f.sp[k];return Math.sqrt(s/2)});
+// by speed
+const bins=[];for(let v=R.vmin;v<R.vmax;v+=2)bins.push(v+1);
+R.prof={x:bins,trk:bins.map(c=>{const a=F.list.map((f,i)=>f.v!=null&&!f.rough&&Math.abs(f.v-c)<=1?R.trk[i]:NaN);return pct(a,0.8)}),tot:bins.map(c=>{const a=F.list.map((f,i)=>f.v!=null&&!f.rough&&Math.abs(f.v-c)<=1?R.tot[i]:NaN);return pct(a,0.5)})};
+R.band=(lo,hi,o)=>{const vals=[],sp=[];F.list.forEach(f=>{if(f.v!=null&&!f.rough&&f.v>=lo&&f.v<=hi){vals.push(track(f,o,f.fw,F.df,kmax));sp.push(f.v)}});
+if(!vals.length)return null;let mi=0;vals.forEach((v,i)=>{if(v>vals[mi])mi=i});return{amp:pct(vals,0.9),at:sp[mi]}};
+R.A=R.band(+set.a1,+set.a2,R.trackO);R.B=R.band(+set.b1,+set.b2,R.trackO);
+// how steadily the order stands out of the road noise on smooth road inside the complaint bands
+const inB=F.list.map((f,i)=>({f,i})).filter(({f})=>f.v!=null&&!f.rough&&((f.v>=+set.a1&&f.v<=+set.a2)||(f.v>=+set.b1&&f.v<=+set.b2)));
+R.cons=inB.length>=6?inB.filter(({f,i})=>R.trk[i]>5*f.fl).length/inB.length:null;
+// does the tracked order rise where the driver felt it?
+const felt=(rec.ann||[]).filter(a=>/felt now/i.test(a.text)).map(a=>a.t),cl=F.list.map((f,i)=>i).filter(i=>F.list[i].v!=null&&F.list[i].v>=30&&!F.list[i].rough&&Number.isFinite(R.trk[i]));
+const fb=median(cl.map(i=>R.trk[i])),near=cl.filter(i=>felt.some(t=>F.list[i].tc>=t-2&&F.list[i].tc<=t+10));R.felt=felt.length&&near.length&&fb>0?median(near.map(i=>R.trk[i]))/fb:null;
+rec.R=R;return R}
+
+/* ---------- parsing ---------- */
+function splitLine(l){const out=[];let cur='',q=false;for(let i=0;i<l.length;i++){const c=l[i];if(q){if(c==='"'){if(l[i+1]==='"'){cur+='"';i++}else q=false}else cur+=c}else if(c==='"')q=true;else if(c===','){out.push(cur);cur=''}else cur+=c}out.push(cur);return out}
+function parseCSV(text){const lines=text.split(/\r?\n/).filter(l=>l.trim());if(lines.length<3)return null;
+const head=splitLine(lines[0]).map(h=>h.trim().toLowerCase());const rows=lines.slice(1).map(splitLine);
+const col=i=>rows.map(r=>r[i]==null?'':r[i].trim());
+const clean=h=>h.replace(/\(.*?\)/g,'').replace(/[^a-z]/g,'');
+const bad=/gyro|rot|mag|grav|bear|speed|lat|lon|alt|acc(uracy)|heading|orient|quat|roll|pitch|yaw/;
+const axis=k=>head.findIndex(h=>{const c=clean(h);return(c===k||(c.endsWith(k)&&c.length<=14))&&!bad.test(c.replace(/^acc(el(eration|erometer)?)?/,''))});
+const cs=head.findIndex(h=>/speed/.test(h)&&!/accuracy/.test(h));
+return{head,rows,col,cx:axis('x'),cy:axis('y'),cz:axis('z'),cs,ctext:head.findIndex(h=>/^(text|annotation|label|note)/.test(h))}}
+function clock(s){const p=s.split(/[:]/).map(Number);if(p.some(isNaN))return NaN;if(p.length===4)return p[0]*3600+p[1]*60+p[2]+p[3]/1000;if(p.length===3)return p[0]*3600+p[1]*60+p[2];return NaN}
+function times(p){const h=p.head;let i=h.indexOf('time');if(i<0)i=h.findIndex(x=>/time|^t$|stamp/.test(x)&&!/elapsed/.test(x));const j=h.indexOf('seconds_elapsed');
+if(i>=0){const raw=p.col(i),num=raw.map(Number);
+if(num.every(Number.isFinite)){const m=Math.abs(num[0]);const d=m>1e17?1e9:m>1e14?1e6:m>1e11?1e3:1;return{t:num.map(v=>v/d),kind:m>1e8?'epoch':'rel'}}
+const c=raw.map(clock);if(c.every(Number.isFinite))return{t:c,kind:'clock'}}
+if(j>=0)return{t:p.col(j).map(Number),kind:'rel'};return null}
+
+function buildRec(name,list){
+const P=list.map(f=>({n:f.name,p:parseCSV(f.text)})).filter(f=>f.p);
+const pick=re=>P.find(f=>re.test(f.n));
+const accF=pick(/(^|\/)accelerometer\.csv$/i)||pick(/(^|\/)totalacceleration\.csv$/i)||P.find(f=>f.p.cx>=0&&f.p.cy>=0&&f.p.cz>=0&&!/gyro|gravity|magnet|orient|uncalib|rotation/i.test(f.n));
+if(!accF)throw new Error('No accelerometer file found. Expected Accelerometer.csv (Sensor Logger) or a CSV with x, y, z columns.');
+const A=accF.p,ta=times(A);if(!ta)throw new Error('The accelerometer file has no time column.');
+const gx=A.head[A.cx]||'',units=/^g/.test(gx.replace(/[^a-z]/g,''))&&!/grav/.test(gx)?'g':null;
+const X=A.col(A.cx).map(Number),Y=A.col(A.cy).map(Number),Z=A.col(A.cz).map(Number);
+const idx=[];for(let i=0;i<ta.t.length;i++)if(Number.isFinite(ta.t[i])&&Number.isFinite(X[i])&&Number.isFinite(Y[i])&&Number.isFinite(Z[i])&&(!idx.length||ta.t[i]>ta.t[idx[idx.length-1]]))idx.push(i);
+let t=idx.map(i=>ta.t[i]);const dt=median(t.slice(1,4000).map((v,i)=>v-t[i]));let div=dt>0.5?1000:1;t=t.map(v=>v/div);
+const t0=t[0];
+const rec={name,acc:{t:t.map(v=>v-t0),x:idx.map(i=>X[i]),y:idx.map(i=>Y[i]),z:idx.map(i=>Z[i])},spd:null,ann:[],units,place:'Not set'};
+const locF=accF.p.cs>=0?accF:(pick(/(^|\/)location\.csv$/i)||P.find(f=>f!==accF&&f.p.cs>=0));
+if(locF){const L=locF.p,tl=locF===accF?{t:ta.t.map(v=>v/div),kind:ta.kind}:times(L);
+if(tl){const sh=L.head[L.cs],k=/km/.test(sh)?1:/mph/.test(sh)?1.609344:3.6;const sv=L.col(L.cs).map(Number);const st=[],vv=[];
+const base=tl.kind===ta.kind?t0:tl.t.find(Number.isFinite);
+for(let i=0;i<sv.length;i++)if(Number.isFinite(sv[i])&&sv[i]>=0&&Number.isFinite(tl.t[i])){const tt=tl.t[i]-base;if(!st.length||tt>st[st.length-1]){st.push(tt);vv.push(sv[i]*k)}}
+if(st.length>3)rec.spd={t:st,v:vv}}}
+const annF=pick(/annotation/i);
+if(annF&&annF.p.ctext>=0){const ts=times(annF.p);if(ts){const tx=annF.p.col(annF.p.ctext);const base=ts.kind===ta.kind?t0:0;ts.t.forEach((v,i)=>{if(Number.isFinite(v))rec.ann.push({t:v-base,text:tx[i]})})}}
+return rec}
+
+async function loadFiles(files){
+const groups=new Map();
+for(const f of files){
+if(/\.zip$/i.test(f.name)){if(!window.JSZip)throw new Error('The zip reader did not load. Unzip the export in Files and pick its CSV files instead.');
+const z=await JSZip.loadAsync(f),ents=Object.values(z.files).filter(e=>!e.dir&&/\.csv$/i.test(e.name)&&!/__MACOSX/.test(e.name));
+const list=[];for(const e of ents)list.push({name:e.name.split('/').pop(),text:await e.async('string')});groups.set(f.name.replace(/\.zip$/i,''),list)}
+else{if(!groups.has('Loaded CSV'))groups.set('Loaded CSV',[]);groups.get('Loaded CSV').push({name:f.name,text:await f.text()})}}
+for(const [name,list] of groups){const rec=buildRec(name,list);addRec(rec)}}
+
+function addRec(rec){rec.F=frames(rec);recs.push(rec);sel=recs.length-1;summarize(rec);
+const R=rec.R;msg(`${rec.name}: ${Math.round(R.dur)} s at ${R.fs} Hz${rec.spd?'':', no GPS speed found'}${R.nv?'':' — no frames above 30 km/h, so no order analysis'}.`);render()}
+
+/* ---------- sample drive (simulated) ---------- */
+function makeSample(){let s=7;const rnd=()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+const gau=()=>Math.sqrt(-2*Math.log(rnd()+1e-12))*Math.cos(2*Math.PI*rnd());
+const fs=100,T=250,n=T*fs,C=Math.PI*(19*25.4+2*235*.55)/1000*0.97;
+const V=t=>t<30?67:t<120?67+49*(t-30)/90:t<150?116:t<165?116+8*(t-150)/15:Math.max(55,124-(t-165)*0.85);
+const res=(f,fn,z)=>{const q=f/fn;return 1/Math.sqrt((1-q*q)**2+(2*z*q)**2)};
+const t=[],x=[],y=[],z=[];let p1=0,p2=1.3,p3=0,road=0;
+for(let i=0;i<n;i++){const tt=i/fs,v=V(tt),f1=v/3.6/C,f2=v/3.6/(C*1.003);p1+=2*Math.PI*f1/fs;p2+=2*Math.PI*f2/fs;p3+=4*Math.PI*f1/fs;
+const H=f=>res(f,8.3,.05)+0.45*res(f,13.9,.05),A=0.08*(v/100)**2;
+const sig=A*H(f1)*Math.sin(p1)+0.6*A*H(f2)*Math.sin(p2)+0.15*A*H(2*f1)*Math.sin(p3);road=road*0.97+gau()*0.03;
+const rough=tt>75&&tt<95?0.45:0.03,bump=tt>200&&tt<200.4?4*Math.exp(-(tt-200)*12)*Math.sin((tt-200)*90):0;
+t.push(tt);z.push(0.92*sig+road+gau()*rough+bump);y.push(0.35*sig+gau()*rough+bump*0.4);x.push(0.15*sig+gau()*rough)}
+const st=[],sv=[];for(let k=0;k<=T;k++){st.push(k);sv.push(V(k)+gau()*0.3)}
+return{name:'Sample drive (simulated)',sample:true,acc:{t,x,y,z},spd:{t:st,v:sv},units:'ms2',place:'Rear seat cushion',
+ann:[{t:2,text:'Steady, low band'},{t:32,text:'Climbing'},{t:122,text:'Steady, high band'},{t:166,text:'Coasting'}]}}
+
+/* ---------- drawing ---------- */
+const probe=$('probe');
+function col(v){probe.style.color=`var(--${v})`;return getComputedStyle(probe).color}
+function isDark(){const m=getComputedStyle(document.body).backgroundColor.match(/\d+/g)||[255,255,255];return(+m[0]*0.3+ +m[1]*0.59+ +m[2]*0.11)<110}
+function ramp(u,dark){const S=dark?[[13,28,36],[24,62,78],[60,140,168],[221,140,76],[255,242,210]]:[[251,251,242],[191,227,238],[79,159,186],[168,85,27],[70,26,6]];
+const xx=Math.max(0,Math.min(1,u))*(S.length-1),i=Math.min(S.length-2,Math.floor(xx)),f=xx-i;return S[i].map((c,j)=>Math.round(c+(S[i+1][j]-c)*f))}
+function setup(cv,ratio,minH,maxH){const W=cv.clientWidth||320,H=Math.round(Math.max(minH,Math.min(maxH,W*ratio)));cv.style.height=H+'px';const d=window.devicePixelRatio||1;cv.width=Math.round(W*d);cv.height=Math.round(H*d);
+const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,W,H);g.font='13px Overpass, system-ui, sans-serif';g.textBaseline='middle';return{g,W,H}}
+function nice(span,n){const raw=span/n,p=10**Math.floor(Math.log10(raw)),m=raw/p;return(m<1.5?1:m<3?2:m<7?5:10)*p}
+function empty(g,W,H,text){g.fillStyle=col('mute');g.textAlign='center';g.fillText(text,W/2,H/2)}
+
+function frame(g,o){const{L,T,pw,ph}=o,X=v=>L+(v-o.x0)/(o.x1-o.x0)*pw,Y=v=>T+ph-(v-o.y0)/(o.y1-o.y0)*ph;
+g.strokeStyle=col('line');g.fillStyle=col('mute');g.lineWidth=1;g.textAlign='right';
+for(let v=Math.ceil(o.y0/o.ys)*o.ys;v<=o.y1+1e-9;v+=o.ys){g.beginPath();g.moveTo(L,Y(v));g.lineTo(L+pw,Y(v));g.stroke();g.fillText(o.yf(v),L-6,Y(v))}
+g.textAlign='center';for(let v=Math.ceil(o.x0/o.xs)*o.xs;v<=o.x1+1e-9;v+=o.xs){g.fillText(o.xf(v),X(v),T+ph+14)}
+g.fillText(o.xl,L+pw/2,T+ph+32);g.textAlign='left';g.fillText(o.yl,L-40,T-14);return{X,Y}}
+function path(g,xs,ys,X,Y){g.beginPath();let pen=false;xs.forEach((x,i)=>{const y=ys[i];if(!Number.isFinite(y)){pen=false;return}if(pen)g.lineTo(X(x),Y(y));else{g.moveTo(X(x),Y(y));pen=true}});g.stroke()}
+
+function drawWF(){const cv=$('wf'),r=cur();const{g,W,H}=setup(cv,0.6,300,480);
+if(!r||!r.R.nv){empty(g,W,H,r?'No speed above 30 km/h in this recording':'Load a recording or tap Sample drive');return}
+const R=r.R,F=r.F,L=48,T=26,pw=W-L-14,ph=H-T-46,nv=Math.max(1,R.vmax-R.vmin),nf=R.kmax+1,grid=new Float32Array(nv*nf);
+for(const f of F.list){if(f.v==null||f.rough)continue;const bi=Math.min(nv-1,Math.max(0,Math.floor(f.v-R.vmin)));for(let k=R.kmin;k<nf;k++){const a=f.sp[k];if(a>grid[bi*nf+k])grid[bi*nf+k]=a}}
+const amax=pct(Array.from(grid).filter(v=>v>0),0.985)||1,dark=isDark(),off=document.createElement('canvas');off.width=nv;off.height=nf;
+const oc=off.getContext('2d'),img=oc.createImageData(nv,nf);
+for(let b=0;b<nv;b++)for(let k=0;k<nf;k++){const a=grid[b*nf+k];if(!a)continue;const c=ramp((a/amax)**0.75,dark),p=((nf-1-k)*nv+b)*4;img.data[p]=c[0];img.data[p+1]=c[1];img.data[p+2]=c[2];img.data[p+3]=255}
+oc.putImageData(img,0,0);
+const fTop=nf*R.df,o={L,T,pw,ph,x0:R.vmin,x1:R.vmin+nv,y0:0,y1:fTop,xs:nv>70?20:10,ys:fTop>32?10:5,xf:v=>v,yf:v=>v,xl:'Speed, km/h (GPS)',yl:'Frequency, Hz'};
+g.imageSmoothingEnabled=true;g.drawImage(off,L,T,pw,ph);
+const{X,Y}=frame(g,o);
+g.strokeStyle=col('ink');g.lineWidth=1;[[set.a1,set.a2],[set.b1,set.b2]].forEach(([a,b])=>{const x0=X(Math.max(+a,o.x0)),x1=X(Math.min(+b,o.x1));if(x1>x0){g.fillStyle=col('sea');g.globalAlpha=.28;g.fillRect(x0,T,x1-x0,ph);g.globalAlpha=.6;g.setLineDash([3,3]);g.strokeRect(x0+.5,T+.5,x1-x0-1,ph-1);g.setLineDash([]);g.globalAlpha=1}});
+g.globalAlpha=.35;g.fillStyle=col('mute');g.fillRect(L,Y(3),pw,Y(0)-Y(3));g.globalAlpha=1;
+const lines=[1,2,3].map(v=>({o:v,c:col('mag')}));if(R.top&&R.conf!=='weak'&&['prop','other','sub'].includes(R.cls))lines.push({o:R.top.o,c:col('brn')});
+for(const ln of lines){g.strokeStyle=ln.c;g.lineWidth=ln.o===1?2.2:1.4;g.setLineDash(ln.o===1||ln.c!==col('mag')?[]:[6,4]);g.beginPath();
+const v0=o.x0,v1=Math.min(o.x1,fTop*3.6*R.C/ln.o);g.moveTo(X(v0),Y(ln.o*v0/3.6/R.C));g.lineTo(X(v1),Y(ln.o*v1/3.6/R.C));g.stroke();g.setLineDash([]);
+g.fillStyle=ln.c;g.textAlign='right';g.font='600 13px Overpass, system-ui, sans-serif';const lab=(Number.isInteger(ln.o)?ln.o:ln.o.toFixed(2))+'×';
+if(v1<o.x1)g.fillText(lab,X(v1)-4,T+9);else g.fillText(lab,L+pw-4,Y(ln.o*v1/3.6/R.C)-9);g.font='13px Overpass, system-ui, sans-serif'}}
+
+function drawOC(){const cv=$('oc'),r=cur();const{g,W,H}=setup(cv,0.55,230,320);if(!r||!r.R.nv){empty(g,W,H,'No order data yet');return}
+const R=r.R,ys=R.ord.a.filter(Number.isFinite);if(!ys.length){empty(g,W,H,'Not enough speed coverage');return}
+const ymax=Math.max(...ys)*1.12,o={L:48,T:26,pw:W-62,ph:H-72,x0:0.5,x1:6,y0:0,y1:ymax,xs:1,ys:nice(ymax,4),xf:v=>v+'×',yf:v=>+v.toFixed(1),xl:'Order (multiple of wheel speed)',yl:'mg'};
+const{X,Y}=frame(g,o);g.strokeStyle=col('mag');g.globalAlpha=.35;g.lineWidth=1;[1,2,3].forEach(v=>{g.beginPath();g.moveTo(X(v),o.T);g.lineTo(X(v),o.T+o.ph);g.stroke()});g.globalAlpha=1;
+g.strokeStyle=col('mute');g.setLineDash([4,4]);g.lineWidth=1.2;path(g,R.ord.x,R.ord.b,X,Y);g.setLineDash([]);
+g.strokeStyle=col('ink');g.lineWidth=2;path(g,R.ord.x,R.ord.a,X,Y);
+if(R.top){const p=R.top;g.fillStyle=col('mag');g.beginPath();g.arc(X(p.o),Y(p.a),5,0,7);g.fill();g.textAlign=X(p.o)>W-90?'right':'left';g.font='600 13px Overpass, system-ui, sans-serif';g.fillText(p.o.toFixed(2)+'×',X(p.o)+(g.textAlign==='left'?8:-8),Y(p.a)-4)}}
+
+function drawSC(){const cv=$('sc'),r=cur();const{g,W,H}=setup(cv,0.55,230,320);if(!r||!r.R.nv){empty(g,W,H,'No speed data yet');return}
+const R=r.R,ys=[...R.prof.trk,...R.prof.tot].filter(Number.isFinite);if(!ys.length){empty(g,W,H,'Not enough data');return}
+const ymax=Math.max(...ys)*1.12,o={L:48,T:26,pw:W-62,ph:H-72,x0:R.vmin,x1:R.vmax,y0:0,y1:ymax,xs:R.vmax-R.vmin>70?20:10,ys:nice(ymax,4),xf:v=>v,yf:v=>+v.toFixed(1),xl:'Speed, km/h (GPS)',yl:'mg'};
+const X0=v=>o.L+(v-o.x0)/(o.x1-o.x0)*o.pw;g.fillStyle=col('sea');[[set.a1,set.a2],[set.b1,set.b2]].forEach(([a,b])=>{const x0=X0(Math.max(+a,o.x0)),x1=X0(Math.min(+b,o.x1));if(x1>x0)g.fillRect(x0,o.T,x1-x0,o.ph)});
+const{X,Y}=frame(g,o);g.strokeStyle=col('ink');g.globalAlpha=.45;g.lineWidth=1.5;path(g,R.prof.x,R.prof.tot,X,Y);g.globalAlpha=1;g.strokeStyle=col('mag');g.lineWidth=2.4;path(g,R.prof.x,R.prof.trk,X,Y)}
+
+function drawTC(){const cv=$('tc'),r=cur();const{g,W,H}=setup(cv,0.32,220,300);if(!r){empty(g,W,H,'No recording yet');return}
+const R=r.R,F=r.F,xs=F.list.map(f=>f.t),tr=R.trk;let ys=tr.filter((v,i)=>Number.isFinite(v)&&!F.list[i].rough);if(!ys.length)ys=tr.filter(Number.isFinite);if(!ys.length){empty(g,W,H,'No speed data to track the order');return}
+const ymax=Math.max(...ys)*1.15,tmax=Math.max(...xs),o={L:48,T:26,pw:W-100,ph:H-72,x0:0,x1:tmax,y0:0,y1:ymax,xs:nice(tmax,6),ys:nice(ymax,4),xf:v=>v,yf:v=>+v.toFixed(1),xl:'Time, s',yl:'mg at '+R.trackO.toFixed(2)+'×'};
+const{X,Y}=frame(g,o),vmax=Math.max(10,R.vmax),Yv=v=>o.T+o.ph-v/vmax*o.ph;
+g.fillStyle=col('mute');g.globalAlpha=.22;let rs=null;F.list.forEach((f,i)=>{const end=i===F.list.length-1;if(f.rough&&rs==null)rs=f.t;if(rs!=null&&(!f.rough||end)){const x0=X(rs-R.hop/2),x1=X((f.rough?f.t:F.list[i-1].t)+R.hop/2);g.fillRect(x0,o.T,Math.max(1.5,x1-x0),o.ph);rs=null}});g.globalAlpha=1;
+g.fillStyle=col('mute');g.textAlign='left';const vs=nice(vmax,4);for(let v=0;v<=vmax;v+=vs)g.fillText(v+'',o.L+o.pw+6,Yv(v));g.fillText('km/h',o.L+o.pw+6,o.T-14);
+g.strokeStyle=col('ink');g.setLineDash([5,4]);g.lineWidth=1.4;path(g,xs,F.list.map(f=>f.v==null?NaN:f.v),X,Yv);g.setLineDash([]);
+g.strokeStyle=col('mag');g.lineWidth=2;path(g,xs,tr.map((v,i)=>F.list[i].rough?NaN:v),X,Y);
+g.fillStyle=col('brn');g.strokeStyle=col('brn');g.lineWidth=1;g.textAlign='left';const ends=[-1e9,-1e9,-1e9];
+for(const a of r.ann){const x=X(a.t);if(x<o.L||x>o.L+o.pw)continue;g.beginPath();g.moveTo(x,o.T);g.lineTo(x,o.T+o.ph);g.stroke();let row=ends.findIndex(e=>e<x);if(row<0)row=ends.indexOf(Math.min(...ends));const tw=g.measureText(a.text).width;ends[row]=x+tw+8;g.fillText(a.text,x+3,o.T+8+row*15)}}
+
+/* ---------- text ---------- */
+const TXT={
+w1:['1st wheel order: a part turning at wheel speed','Tire, rim, hub flange or bearing, brake rotor, or the drive axle. These all turn at exactly wheel speed, so frequency cannot split them; placement and swap tests can.'],
+w2:['2nd wheel order: two high spots per turn','Points at tire uniformity (out-of-round, shifted belt, flat-spotting) or a rim with two-lobe runout. Ask for each tire’s road-force number and the bare-rim runout.'],
+w3:['3rd wheel order','Rim or tire with three-lobe runout. If it grows on throttle and fades when coasting, the inner tripod CV joint. A propshaft whose ratio happens to sit near 3 can also land here.'],
+prop:['Non-whole order: a faster shaft','A shaft spinning faster than the wheels by a gear ratio, most likely the rear propshaft (balance, center support bearing, joints) or the rear differential input. Not tire or hub.'],
+sub:['Below wheel order','Slower than the wheels turn. Usually a body or suspension motion, or a recording too noisy at low frequency; repeat on a smooth road.'],
+other:['Order not tied to the wheels','Strong content at a multiple that matches no wheel-locked part. Check engine speed: a CVT holds RPM loosely to road speed, so an engine source smears across orders.'],
+none:['No speed-locked order stands out','In this recording the vibration does not follow road speed. Re-record through both complaint bands, or check whether it follows engine RPM instead.']};
+
+function render(){const r=cur();
+$('tire').value=set.tire;['a1','a2','b1','b2','vman'].forEach(k=>$(k).value=set[k]);$('units').value=set.units;$('rough').checked=!!set.rough;
+if(r){const R=r.R;
+$('lgName').textContent=r.name+(r.place&&r.place!=='Not set'?' · '+r.place:'');
+let key=R.nv?(R.conf==='weak'||R.conf==='none'?'none':R.cls):null;
+if(!R.nv){$('lgTitle').textContent='Speed needed';$('lgBody').textContent='No GPS speed above 30 km/h. Record with Location turned on, or enter the steady speed of this clip in Speed if no GPS.';$('lgConf').textContent=''}
+else{$('lgTitle').textContent=TXT[key][0];$('lgBody').textContent=TXT[key][1];
+const others=R.peaks.slice(1,3).filter(p=>p.ratio>1.15).map(p=>p.o.toFixed(2)+'×').join(', ');
+const mm=s=>s>=90?Math.round(s/60)+' min':Math.round(s)+' s';
+$('lgConf').innerHTML=(R.top?`Strongest order <b>${R.top.o.toFixed(2)}×</b>, ${esc(R.conf)} (${R.top.ratio.toFixed(1)}× its surroundings)${others?'. Also: '+esc(others):''}.${R.hump&&R.hump.ratio>1.4?` Fixed hump near ${R.hump.f.toFixed(1)} Hz (a resonance).`:''}`:'')+
+(R.cons!=null?` Stands clear of road noise in <b>${Math.round(R.cons*100)}%</b> of smooth-road seconds inside your bands.`:'')+
+(R.felt!=null?` Where you marked "vibration felt now" it ran <b>${R.felt.toFixed(1)}×</b> its usual level${R.felt<1.3?', so it may not be what you feel':''}.`:'')+
+` Based on ${mm(R.cleanS)} of smooth road above 30 km/h${set.rough?`; ${mm(R.roughS)} of rough road and potholes left out`:'; rough road included'}.`}
+const ny=R.fs/2;$('lgRate').textContent=`Sampled at ${R.fs} Hz, so ${Math.floor(ny)} Hz is the ceiling.`+(R.fs<90?' Below 100 Hz, propshaft and engine orders at highway speed fold back into the wheel range; record at 100 Hz to be sure.':'');
+$('fO').textContent=R.nv&&R.top?R.top.o.toFixed(2)+'×':'–';$('fOs').textContent=R.nv&&R.top?'Dominant order, '+R.conf:'Dominant order';
+const bf=(B,el,lo,hi,name)=>{$(el).textContent=B?Math.round(B.amp)+' mg':'–';$(el+'s').textContent=B?`${name} ${lo}–${hi}: peak at ${Math.round(B.at)} km/h`:`${name} ${lo}–${hi}: not driven`};
+bf(R.A,'fA',set.a1,set.a2,'Low band');bf(R.B,'fB',set.b1,set.b2,'High band');
+$('fR').textContent=R.fs+' Hz';$('fRs').textContent=`${Math.round(R.dur)} s recorded, ${R.nv?'speed OK':'no speed'}`}
+else{$('lgName').textContent='';$('lgTitle').textContent='Load a recording';$('lgBody').textContent='Or tap Sample drive to see a worked example.';$('lgConf').textContent='';$('lgRate').textContent=''}
+renderTable();drawAll()}
+function cur(){return recs[sel]||null}
+function drawAll(){try{drawWF();drawOC();drawSC();drawTC()}catch(e){msg('Drawing error: '+e.message)}}
+
+function renderTable(){const r=cur();if(!recs.length){$('recs').innerHTML='<p class="small mute">No recordings yet.</p>';return}
+const o=r&&r.R?r.R.trackO:1,rows=recs.map((x,i)=>{const R=x.R;return{i,x,o:R.top?R.top.o:NaN,A:R.band(+set.a1,+set.a2,o),B:R.band(+set.b1,+set.b2,o)}});
+const mA=Math.max(...rows.map(w=>w.A?w.A.amp:0)),mB=Math.max(...rows.map(w=>w.B?w.B.amp:0)),opt=p=>PLACES.map(q=>`<option${q===p?' selected':''}>${esc(q)}</option>`).join('');
+$('recs').innerHTML=`<table class="stack"><thead><tr><th>Recording</th><th>Placement</th><th>Its own order</th><th>Low band at ${o.toFixed(2)}×</th><th>High band at ${o.toFixed(2)}×</th><th></th></tr></thead><tbody>${rows.map(w=>`<tr class="${w.i===sel?'on':''}"><td><button class="lk" data-v="${w.i}">${esc(w.x.name)}</button></td><td><select data-p="${w.i}" aria-label="Placement">${opt(w.x.place)}</select></td><td class="n">${Number.isFinite(w.o)?w.o.toFixed(2)+'×':'–'}</td><td class="n${w.A&&w.A.amp===mA&&recs.length>1?' top':''}">${w.A?Math.round(w.A.amp)+' mg':'–'}</td><td class="n${w.B&&w.B.amp===mB&&recs.length>1?' top':''}">${w.B?Math.round(w.B.amp)+' mg':'–'}</td><td><button data-x="${w.i}">Remove</button></td></tr>`).join('')}</tbody></table>`}
+
+/* ---------- drive recorder ---------- */
+const framed=(()=>{try{return window.self!==window.top}catch(e){return true}})();
+const DB={db:null},memDrives=[];let rc=null;
+function idb(){return new Promise((res,rej)=>{if(!window.indexedDB)return rej(new Error('no storage'));const r=indexedDB.open('nvh-rec',1);
+r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains('sessions'))d.createObjectStore('sessions',{keyPath:'id'});if(!d.objectStoreNames.contains('chunks'))d.createObjectStore('chunks',{keyPath:['id','seq']})};
+r.onsuccess=()=>{DB.db=r.result;res(r.result)};r.onerror=()=>rej(r.error||new Error('storage refused'))})}
+function req(store,mode,fn){return new Promise((res,rej)=>{const tx=DB.db.transaction(store,mode),rq=fn(tx.objectStore(store));let val;if(rq)rq.onsuccess=()=>{val=rq.result};tx.oncomplete=()=>res(val);tx.onerror=tx.onabort=()=>rej(tx.error)})}
+const putS=s=>req('sessions','readwrite',st=>st.put(s)),allS=()=>req('sessions','readonly',st=>st.getAll()),putC=c=>req('chunks','readwrite',st=>st.put(c));
+const getC=id=>req('chunks','readonly',st=>st.getAll(IDBKeyRange.bound([id,0],[id,1e9])));
+const delD=id=>Promise.all([req('sessions','readwrite',st=>st.delete(id)),req('chunks','readwrite',st=>st.delete(IDBKeyRange.bound([id,0],[id,1e9])))]);
+const stat=s=>{$('lvStat').textContent=s};
+const clockFmt=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return(h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')};
+function hav(a,b){const R=6371000,r=Math.PI/180,dl=(b.latitude-a.la)*r,dn=(b.longitude-a.lo)*r,h=Math.sin(dl/2)**2+Math.cos(a.la*r)*Math.cos(b.latitude*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+const M=10,GP=10; /* motion row: t, ax,ay,az (no gravity), gx,gy,gz (with gravity), alpha,beta,gamma deg/s.  gps row: t, fixEpochMs, lat, lon, rawSpeed, heading, alt, acc, altAcc, usedSpeed */
+
+function onMotion(e){if(!rc)return;const now=performance.now(),ts=e.timeStamp>0&&Math.abs(e.timeStamp-now)<5000?e.timeStamp:now,t=(ts-rc.t0)/1000;
+const a=e.acceleration||{},g=e.accelerationIncludingGravity||{},r=e.rotationRate||{};if(a.x==null&&g.x==null)return;
+const n=v=>v==null?NaN:v;rc.m.push(t,n(a.x),n(a.y),n(a.z),n(g.x),n(g.y),n(g.z),n(r.alpha),n(r.beta),n(r.gamma));rc.nm++;
+rc.ring[rc.ri++&63]=a.x!=null?Math.hypot(a.x,a.y,a.z):0;if(e.interval)rc.iv=e.interval}
+function onGeo(p){if(!rc)return;const c=p.coords,ta=(performance.now()-rc.t0)/1000,tf=(p.timestamp-rc.sess.start)/1000,t=Math.abs(tf-ta)<5?tf:ta,l=rc.last;let vc=NaN;
+if(l){const dt=(p.timestamp-l.ts)/1000;if(dt>0.3)vc=hav(l,c)/dt}rc.last={la:c.latitude,lo:c.longitude,ts:p.timestamp};
+const raw=c.speed!=null&&c.speed>=0?c.speed:-1,used=raw>=0?raw:(Number.isFinite(vc)?vc:-1);
+rc.g.push(t,p.timestamp,c.latitude,c.longitude,raw,c.heading??-1,c.altitude??NaN,c.accuracy??NaN,c.altitudeAccuracy??NaN,used);rc.ng++;
+if(used>=0){rc.v=used*3.6;rc.vmax=Math.max(rc.vmax,rc.v)}rc.gacc=c.accuracy}
+function onGeoErr(e){if(rc)rc.gerr=e.code===1?'Location refused: allow it for this site so speed is recorded.':'GPS: '+e.message}
+async function wake(){try{if(rc&&navigator.wakeLock)rc.wake=await navigator.wakeLock.request('screen')}catch(e){}}
+async function flush(r){if(!r)return;const c={id:r.id,seq:r.seq++,m:new Float64Array(r.m),g:new Float64Array(r.g),a:r.a.splice(0),h:r.h.splice(0)};r.m=[];r.g=[];
+const s=r.sess;s.dur=(performance.now()-r.t0)/1000;s.nm=r.nm;s.ng=r.ng;s.vmax=r.vmax;
+if(!r.noDB){try{await putC(c);await putS(s);r.saved=Date.now();return}catch(e){r.noDB=true}}(r.mem||(r.mem=[])).push(c)}
+function tick(){const r=rc;if(!r)return;const el=(performance.now()-r.t0)/1000;$('gT').textContent=clockFmt(el);$('gV').textContent=r.v!=null?Math.round(r.v):'–';
+let s=0;for(const v of r.ring)s+=v*v;$('gS').textContent=r.nm>64?Math.round(Math.sqrt(s/64)/G*1000):'–';
+$('gR').textContent=Math.max(0,r.nm-r.lastN);r.lastN=r.nm;
+if(!r.nm&&el>3){stat(framed?'No sensor data: the Claude viewer blocks motion sensors. Open the recorder in Safari from its own address, or use Sensor Logger.':'No sensor data yet. Check Motion & Orientation access for this site.');return}
+stat(r.gerr||(`Recording${r.noDB?' (in memory only: keep this page open)':''} · autosaved ${r.saved?Math.round((Date.now()-r.saved)/1000)+' s ago':'soon'} · GPS ${r.gacc!=null?'±'+Math.round(r.gacc)+' m':'waiting'} · ${r.nm.toLocaleString()} samples`))}
+function uiRec(on){$('lvGo').disabled=on;$('lvStop').disabled=!on;$('lvPlace').disabled=on;$('live').classList.toggle('on',on);
+document.querySelectorAll('#marks button').forEach(b=>b.disabled=!on);$('lvStop').classList.toggle('stop',on);$('lvGo').classList.toggle('pri',!on)}
+
+async function recStart(){let perm='granted';
+try{if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function')perm=await DeviceMotionEvent.requestPermission()}catch(e){perm=e.message||'refused'}
+if(perm!=='granted'){stat(framed?'Blocked inside the Claude viewer. Open the recorder in Safari from its own address, or use Sensor Logger.':'Motion access was refused. In Safari tap aA, Website Settings, allow Motion & Orientation, then reload.');return}
+const now=Date.now();
+rc={id:'d'+now,t0:performance.now(),seq:0,m:[],g:[],a:[],h:[],nm:0,ng:0,lastN:0,vmax:0,last:null,ring:new Float64Array(64),ri:0};
+rc.sess={id:rc.id,start:now,label:new Date(now).toLocaleString([], {weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}),place:$('lvPlace').value,status:'recording',dur:0,nm:0,ng:0,vmax:0,ua:navigator.userAgent,tire:set.tire};
+window.addEventListener('devicemotion',onMotion);
+if(navigator.geolocation)rc.geo=navigator.geolocation.watchPosition(onGeo,onGeoErr,{enableHighAccuracy:true,maximumAge:0,timeout:30000});
+rc.fl=setInterval(()=>flush(rc),5000);rc.tk=setInterval(tick,1000);uiRec(true);stat('Starting… place the phone now.');wake();
+const r=rc,limit=ms=>new Promise((_,j)=>setTimeout(()=>j(new Error('storage timeout')),ms));
+try{if(!DB.db)await Promise.race([idb(),limit(4000)]);await Promise.race([putS(r.sess),limit(4000)])}catch(e){r.noDB=true}listDrives()}
+
+async function recStop(){const r=rc;if(!r)return;rc=null;window.removeEventListener('devicemotion',onMotion);if(r.geo!=null)navigator.geolocation.clearWatch(r.geo);clearInterval(r.fl);clearInterval(r.tk);
+await flush(r);r.sess.status='done';if(r.noDB)memDrives.push({sess:r.sess,chunks:r.mem||[]});else{try{await putS(r.sess)}catch(e){}}
+try{r.wake&&r.wake.release()}catch(e){}uiRec(false);await listDrives();
+stat(r.nm?`Saved: ${clockFmt(r.sess.dur)} and ${r.nm.toLocaleString()} samples. Tap Analyze, or Prepare file to send it.`:'Stopped. No sensor data was captured.')}
+
+document.addEventListener('visibilitychange',()=>{if(!rc)return;rc.h.push({t:(performance.now()-rc.t0)/1000,state:document.visibilityState});if(document.visibilityState==='hidden')flush(rc);else wake()});
+window.addEventListener('pagehide',()=>{if(rc)flush(rc)});
+window.addEventListener('beforeunload',e=>{if(rc){flush(rc);e.preventDefault();e.returnValue=''}});
+
+async function loadDrive(id){const mem=memDrives.find(d=>d.sess.id===id);let chunks,sess;
+if(mem){chunks=mem.chunks;sess=mem.sess}else{chunks=await getC(id);sess=(await allS()).find(s=>s.id===id)}
+chunks.sort((p,q)=>p.seq-q.seq);const cat=k=>{const n=chunks.reduce((s,c)=>s+c[k].length,0),o=new Float64Array(n);let p=0;for(const c of chunks){o.set(c[k],p);p+=c[k].length}return o};
+return{sess,m:cat('m'),g:cat('g'),a:chunks.flatMap(c=>c.a),h:chunks.flatMap(c=>c.h)}}
+
+function toRec(d){const m=d.m,n=m.length/M;let user=0;for(let i=0;i<n;i+=50)if(Number.isFinite(m[i*M+1]))user++;const off=user>=Math.ceil(n/50)*0.5?1:4;
+const t=[],x=[],y=[],z=[];let last=-1;for(let i=0;i<n;i++){const b=i*M,tt=m[b];if(!(tt>last)||!Number.isFinite(m[b+off]))continue;last=tt;t.push(tt);x.push(m[b+off]);y.push(m[b+off+1]);z.push(m[b+off+2])}
+if(t.length<200)throw new Error('This drive has too little motion data to analyze.');const t0=t[0];
+const st=[],sv=[];for(let i=0;i<d.g.length/GP;i++){const b=i*GP,v=d.g[b+9],tt=d.g[b]-t0;if(v>=0&&(!st.length||tt>st[st.length-1])){st.push(tt);sv.push(v*3.6)}}
+return{name:d.sess.label+' · '+d.sess.place,acc:{t:t.map(v=>v-t0),x,y,z},spd:st.length>3?{t:st,v:sv}:null,ann:d.a.map(a=>({t:a.t-t0,text:a.text})),units:'ms2',place:PLACES.includes(d.sess.place)?d.sess.place:'Not set'}}
+
+const prepared=new Map();
+async function prepare(id,btn){if(!window.JSZip){stat('The zip packer did not load. Check the connection and reload the page.');return}
+btn.disabled=true;btn.textContent='Packing…';
+try{const d=await loadDrive(id),s=d.sess,base=s.start/1000,pos=$('lvPos').checked,m=d.m,n=m.length/M,G2=d.g,ng=G2.length/GP;
+const ns=t=>Math.round((base+t)*1e9).toString(),f=v=>Number.isFinite(v)?+v.toFixed(5):'',R2=Math.PI/180;
+const rows=(head,count,fn)=>{const o=[head];for(let i=0;i<count;i++){const r=fn(i);if(r)o.push(r)}return o.join('\n')+'\n'};
+const z=new JSZip();
+z.file('Accelerometer.csv',rows('time,seconds_elapsed,z,y,x',n,i=>{const b=i*M;return Number.isFinite(m[b+1])?`${ns(m[b])},${m[b].toFixed(4)},${f(m[b+3])},${f(m[b+2])},${f(m[b+1])}`:''}));
+z.file('TotalAcceleration.csv',rows('time,seconds_elapsed,z,y,x',n,i=>{const b=i*M;return Number.isFinite(m[b+4])?`${ns(m[b])},${m[b].toFixed(4)},${f(m[b+6])},${f(m[b+5])},${f(m[b+4])}`:''}));
+z.file('Gyroscope.csv',rows('time,seconds_elapsed,z,y,x',n,i=>{const b=i*M;return Number.isFinite(m[b+7])?`${ns(m[b])},${m[b].toFixed(4)},${f(m[b+7]*R2)},${f(m[b+9]*R2)},${f(m[b+8]*R2)}`:''}));
+z.file('Location.csv',rows('time,seconds_elapsed,bearingAccuracy,speedAccuracy,verticalAccuracy,horizontalAccuracy,speed,bearing,altitude,longitude,latitude,rawSpeed,fixTimeMs',ng,i=>{const b=i*GP;
+return`${ns(G2[b])},${G2[b].toFixed(3)},,,${f(G2[b+8])},${f(G2[b+7])},${f(G2[b+9])},${f(G2[b+5])},${pos?f(G2[b+6]):''},${pos?G2[b+3].toFixed(6):''},${pos?G2[b+2].toFixed(6):''},${f(G2[b+4])},${G2[b+1]}`}));
+z.file('Annotation.csv',rows('time,seconds_elapsed,text',d.a.length,i=>`${ns(d.a[i].t)},${d.a[i].t.toFixed(3)},"${String(d.a[i].text).replace(/"/g,'""')}"`));
+z.file('Visibility.csv',rows('time,seconds_elapsed,state',d.h.length,i=>`${ns(d.h[i].t)},${d.h[i].t.toFixed(3)},${d.h[i].state}`));
+const dur=n?m[(n-1)*M]-m[0]:0,meta=[['recorder','Vibration order analyzer drive recorder'],['start_local',new Date(s.start).toString()],['start_epoch_ms',s.start],['duration_s',dur.toFixed(1)],['motion_samples',n],['motion_rate_hz',dur>0?(n/dur).toFixed(1):''],['gps_fixes',ng],['max_speed_kmh',(s.vmax||0).toFixed(1)],['phone_placement',s.place],['tire_size',s.tire||set.tire],['status',s.status],['position_included',pos],['units','acceleration m/s2, gyroscope rad/s, speed m/s'],['user_agent',s.ua]];
+z.file('Metadata.csv','key,value\n'+meta.map(([k,v])=>`${k},"${String(v).replace(/"/g,'""')}"`).join('\n')+'\n');
+const blob=await z.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}});
+const dt=new Date(s.start),p2=v=>String(v).padStart(2,'0'),name=`drive-${dt.getFullYear()}-${p2(dt.getMonth()+1)}-${p2(dt.getDate())}-${p2(dt.getHours())}${p2(dt.getMinutes())}.zip`;
+prepared.set(id,{blob,name});stat(`${name} is ready, ${(blob.size/1048576).toFixed(1)} MB. Tap Share file.`)}
+catch(e){stat('Could not pack this drive: '+e.message)}
+await listDrives()}
+
+async function share(id){const p=prepared.get(id);if(!p)return;const file=new File([p.blob],p.name,{type:'application/zip'});
+try{if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:p.name});return}}catch(e){if(e.name==='AbortError')return}
+const a=document.createElement('a');a.href=URL.createObjectURL(p.blob);a.download=p.name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},5000);stat('Download started: '+p.name)}
+
+let armed=null;
+async function listDrives(){let list=[];try{if(!DB.db)await idb();list=await allS()}catch(e){}
+list=list.concat(memDrives.map(d=>d.sess)).filter((s,i,arr)=>arr.findIndex(q=>q.id===s.id)===i).sort((p,q)=>q.start-p.start);
+if(!list.length){$('drives').innerHTML='<p class="small mute">None yet.</p>';return}
+$('drives').innerHTML=list.map(s=>{const live=rc&&rc.id===s.id,p=prepared.get(s.id);
+return`<div class="drv"><p><b>${esc(s.label)}</b> · ${esc(s.place)}</p><p class="small mute">${clockFmt(s.dur)} · ${(s.nm||0).toLocaleString()} samples · ${s.ng||0} GPS fixes · top speed ${Math.round(s.vmax||0)} km/h${s.status==='interrupted'?' · <span class="warn">ended unexpectedly, data kept up to the last autosave</span>':''}${live?' · <span class="warn">recording</span>':''}</p>
+${live?'':`<div class="row"><button type="button" data-an="${esc(s.id)}">Analyze</button><button type="button" data-pr="${esc(s.id)}">${p?'Pack again':'Prepare file'}</button>${p?`<button type="button" class="pri" data-sh="${esc(s.id)}">Share file</button>`:''}<button type="button" data-de="${esc(s.id)}">${armed===s.id?'Tap again to delete':'Delete'}</button></div>`}</div>`}).join('')}
+
+$('drives').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+if(d.an){b.disabled=true;b.textContent='Loading…';try{const rec=toRec(await loadDrive(d.an));addRec(rec);document.querySelector('.map').scrollIntoView({behavior:'smooth'})}catch(err){stat(err.message)}listDrives()}
+else if(d.pr)prepare(d.pr,b);else if(d.sh)share(d.sh);
+else if(d.de){if(armed!==d.de){armed=d.de;listDrives();setTimeout(()=>{if(armed===d.de){armed=null;listDrives()}},4000)}else{armed=null;prepared.delete(d.de);const i=memDrives.findIndex(x=>x.sess.id===d.de);if(i>=0)memDrives.splice(i,1);else try{await delD(d.de)}catch(err){}listDrives();stat('Drive deleted.')}}});
+document.querySelectorAll('#marks button').forEach(b=>b.addEventListener('click',()=>{if(!rc)return;rc.a.push({t:(performance.now()-rc.t0)/1000,text:b.dataset.m});stat('Marker added: '+b.dataset.m)}));
+$('lvPlace').innerHTML=PLACES.slice(1).map(p=>`<option${p==='Front passenger seat'?' selected':''}>${esc(p)}</option>`).join('');
+$('lvNote').textContent=framed?'You are inside the Claude viewer, which blocks motion sensors and GPS, so recording cannot start here. Open the recorder in Safari from its own address, or use Sensor Logger; both files load above.':'Keep Safari open on this page with the screen on and a charger plugged in. Recording pauses if the phone locks or you switch apps; everything up to then is kept.';
+if(!framed){const band=document.createElement('section');band.className='band recband';band.setAttribute('aria-label','Drive recorder');band.appendChild($('live'));$('hdr').after(band)}
+(async()=>{try{await idb();for(const s of await allS())if(s.status==='recording'){s.status='interrupted';await putS(s)}}catch(e){}listDrives()})();
+
+/* ---------- events ---------- */
+function save(){try{localStorage.setItem('nvh-set',JSON.stringify(set))}catch(e){}}
+function resum(){recs.forEach(summarize);render()}
+$('file').addEventListener('change',async e=>{const f=[...e.target.files];e.target.value='';if(!f.length)return;msg('Reading…');try{await loadFiles(f)}catch(err){msg(err.message)}});
+$('demo').addEventListener('click',()=>{const i=recs.findIndex(x=>x.sample);if(i>=0){sel=i;render();return}addRec(makeSample())});
+$('tire').addEventListener('change',e=>{set.tire=e.target.value;save();resum()});
+['a1','a2','b1','b2'].forEach(k=>$(k).addEventListener('change',e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v)){set[k]=v;save();resum()}}));
+$('vman').addEventListener('change',e=>{set.vman=e.target.value;save();resum()});
+$('units').addEventListener('change',e=>{set.units=e.target.value;save();try{recs.forEach(x=>{x.F=frames(x)});resum()}catch(err){msg(err.message)}});
+$('recs').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.v!=null){sel=+b.dataset.v;render()}else if(b.dataset.x!=null){recs.splice(+b.dataset.x,1);sel=Math.min(sel,recs.length-1);render()}});
+$('recs').addEventListener('change',e=>{const s=e.target.closest('select');if(s&&s.dataset.p!=null){recs[+s.dataset.p].place=s.value;if(+s.dataset.p===sel)render()}});
+$('lvGo').addEventListener('click',recStart);$('lvStop').addEventListener('click',recStop);
+$('rough').addEventListener('change',e=>{set.rough=e.target.checked;save();resum()});
+const ro=new ResizeObserver(()=>{clearTimeout(ro.tm);ro.tm=setTimeout(drawAll,60)});['wf','oc','sc','tc'].forEach(id=>ro.observe($(id)));
+const mo=new MutationObserver(drawAll);mo.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',drawAll);
+window.__nvh={buildRec,makeSample,addRec,recs,set,classify,frames,summarize};
+try{addRec(makeSample())}catch(e){msg(e.message)}
+}
+</script>
+</body>
+</html>
