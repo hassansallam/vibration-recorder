@@ -129,7 +129,7 @@ canvas{display:block;width:100%}
 </style>
 <section class="band" aria-label="Charts" style="padding-top:20px">
 <div class="wrap two">
-<figure><h2>Which multiple of wheel speed</h2><p>Average vibration at each order across the drive. A sharp spike is a part locked to the wheels; its position names the part.</p><canvas id="oc"></canvas></figure>
+<figure><h2>Which multiple of wheel speed</h2><p>Vibration at each order relative to its usual level, so steady hums drop out. A sharp spike is a part locked to the wheels; its position names the part.</p><canvas id="oc"></canvas></figure>
 <figure><h2>Where it peaks by speed</h2><p>The tracked order (magenta) and total vibration (ink). Blue strips are your two complaint bands.</p><canvas id="sc"></canvas></figure>
 </div>
 <div class="wrap one" style="margin-top:28px">
@@ -264,8 +264,8 @@ const m=parseFloat(set.vman);return m>0?m:null}
 
 function detectUnits(rec){
 if(set.units!=='auto')return set.units;if(rec.units)return rec.units;
-const {x,y,z}=rec.acc;let s=0,c=0;for(let i=0;i<x.length;i+=7){s+=Math.hypot(x[i],y[i],z[i]);c++}const m=s/c;
-if(m>0.8&&m<1.25)return'g';return'ms2'}
+const {x,y,z}=rec.acc;let s=0,s2=0,c=0;for(let i=0;i<x.length;i+=7){const q=Math.hypot(x[i],y[i],z[i]);s+=q;s2+=q*q;c++}const m=s/c,sd=Math.sqrt(Math.max(0,s2/c-m*m));
+if(m>0.8&&m<1.25&&sd<0.3*m)return'g';return'ms2'}
 
 function frames(rec){
 const {t,x,y,z}=rec.acc;const dts=[];for(let i=1;i<Math.min(t.length,20000);i++){const d=t[i]-t[i-1];if(d>0)dts.push(d)}
@@ -304,8 +304,10 @@ const R={fs:F.fs,N:F.N,df:F.df,fmax,kmin,kmax,dur:F.list.length?F.list[F.list.le
 R.roughS=F.list.filter(f=>f.rough&&f.v!=null&&f.v>=30).length*R.hop;R.cleanS=mv.length*R.hop;
 const vs=F.list.map(f=>f.v).filter(v=>v!=null);R.vmin=vs.length?Math.max(0,Math.floor(Math.min(...vs)/5)*5):0;R.vmax=vs.length?Math.ceil(Math.max(...vs)/5)*5:0;
 // order spectrum
+// each frequency is divided by its usual level over the drive, so steady hums that ignore speed (fans, engine at idle) drop out and only speed-locked lines remain
+const Bk=new Float64Array(F.nb).fill(1);if(mv.length>=10)for(let k=0;k<F.nb;k++){const b=median(mv.map(f=>f.sp[k]));Bk[k]=b>0?b:1}
 const O0=0.5,dO=0.01,no=551,os=new Float64Array(no),oc=new Uint32Array(no);
-for(const f of mv)for(let j=0;j<no;j++){const fr=(O0+j*dO)*f.fw;if(fr<3||fr>fmax)continue;const kk=fr/F.df,k0=Math.floor(kk),u=kk-k0;os[j]+=f.sp[k0]*(1-u)+f.sp[k0+1]*u;oc[j]++}
+for(const f of mv)for(let j=0;j<no;j++){const fr=(O0+j*dO)*f.fw;if(fr<3||fr>fmax)continue;const kk=fr/F.df,k0=Math.floor(kk),u=kk-k0;os[j]+=(f.sp[k0]*(1-u)+f.sp[k0+1]*u)/(Bk[k0]*(1-u)+Bk[k0+1]*u);oc[j]++}
 const need=Math.max(3,mv.length*0.15);
 const oa=Array.from(os,(s,j)=>oc[j]>=need?s/oc[j]:NaN),ob=oa.map((_,j)=>median(oa.slice(Math.max(0,j-40),j+41)));
 const ox=Array.from(oa,(_,j)=>+(O0+j*dO).toFixed(2));
@@ -359,7 +361,7 @@ const pick=re=>P.find(f=>re.test(f.n));
 const accF=pick(/(^|\/)accelerometer\.csv$/i)||pick(/(^|\/)totalacceleration\.csv$/i)||P.find(f=>f.p.cx>=0&&f.p.cy>=0&&f.p.cz>=0&&!/gyro|gravity|magnet|orient|uncalib|rotation/i.test(f.n));
 if(!accF)throw new Error('No accelerometer file found. Expected Accelerometer.csv (Sensor Logger) or a CSV with x, y, z columns.');
 const A=accF.p,ta=times(A);if(!ta)throw new Error('The accelerometer file has no time column.');
-const gx=A.head[A.cx]||'',units=/^g/.test(gx.replace(/[^a-z]/g,''))&&!/grav/.test(gx)?'g':null;
+const gx=A.head[A.cx]||'',units=/^g/.test(gx.replace(/[^a-z]/g,''))&&!/grav/.test(gx)?'g':/(^|\/)(accelerometer|totalacceleration)\.csv$/i.test(accF.n)?'ms2':null;
 const X=A.col(A.cx).map(Number),Y=A.col(A.cy).map(Number),Z=A.col(A.cz).map(Number);
 const idx=[];for(let i=0;i<ta.t.length;i++)if(Number.isFinite(ta.t[i])&&Number.isFinite(X[i])&&Number.isFinite(Y[i])&&Number.isFinite(Z[i])&&(!idx.length||ta.t[i]>ta.t[idx[idx.length-1]]))idx.push(i);
 let t=idx.map(i=>ta.t[i]);const dt=median(t.slice(1,4000).map((v,i)=>v-t[i]));let div=dt>0.5?1000:1;t=t.map(v=>v/div);
@@ -442,7 +444,7 @@ if(v1<o.x1)g.fillText(lab,X(v1)-4,T+9);else g.fillText(lab,L+pw-4,Y(ln.o*v1/3.6/
 
 function drawOC(){const cv=$('oc'),r=cur();const{g,W,H}=setup(cv,0.55,230,320);if(!r||!r.R.nv){empty(g,W,H,'No order data yet');return}
 const R=r.R,ys=R.ord.a.filter(Number.isFinite);if(!ys.length){empty(g,W,H,'Not enough speed coverage');return}
-const ymax=Math.max(...ys)*1.12,o={L:48,T:26,pw:W-62,ph:H-72,x0:0.5,x1:6,y0:0,y1:ymax,xs:1,ys:nice(ymax,4),xf:v=>v+'×',yf:v=>+v.toFixed(1),xl:'Order (multiple of wheel speed)',yl:'mg'};
+const ymax=Math.max(...ys)*1.12,o={L:48,T:26,pw:W-62,ph:H-72,x0:0.5,x1:6,y0:0,y1:ymax,xs:1,ys:nice(ymax,4),xf:v=>v+'×',yf:v=>+v.toFixed(1),xl:'Order (multiple of wheel speed)',yl:'× usual level'};
 const{X,Y}=frame(g,o);g.strokeStyle=col('mag');g.globalAlpha=.35;g.lineWidth=1;[1,2,3].forEach(v=>{g.beginPath();g.moveTo(X(v),o.T);g.lineTo(X(v),o.T+o.ph);g.stroke()});g.globalAlpha=1;
 g.strokeStyle=col('mute');g.setLineDash([4,4]);g.lineWidth=1.2;path(g,R.ord.x,R.ord.b,X,Y);g.setLineDash([]);
 g.strokeStyle=col('ink');g.lineWidth=2;path(g,R.ord.x,R.ord.a,X,Y);
